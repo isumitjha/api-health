@@ -26,16 +26,26 @@ $ echo $?
 
 Each endpoint is requested once with `GET`. Redirects are reported, not followed: a 301 or 302 counts as up, and you see the status. Anything 2xx or 3xx is healthy; 4xx, 5xx and connection errors are not.
 
+`--expect` replaces that rule with the codes you list. `--expect 200` treats a redirect as a failure, and `--expect 401` checks that an endpoint turns away requests without credentials:
+
+```console
+$ api-health --expect 401 https://api.example.com/admin
+401     54 ms  https://api.example.com/admin
+$ echo $?
+0
+```
+
 | Option | Default | Meaning |
 | ------ | ------- | ------- |
 | `--timeout SECONDS` | 10 | How long to wait for each endpoint |
 | `--count N` | 1 | Check each endpoint N times, then print a summary |
 | `--interval SECONDS` | 1 | Pause between repeated checks |
+| `--expect CODES` | any 2xx or 3xx | Comma-separated status codes that count as healthy, such as `200,204` |
 
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | Every endpoint answered 2xx or 3xx |
-| 1 | At least one endpoint failed or answered 4xx/5xx |
+| 0 | Every endpoint answered 2xx or 3xx, or one of the `--expect` codes when given |
+| 1 | At least one endpoint failed or answered any other status |
 | 2 | Invalid arguments |
 
 ### Repeated checks
@@ -80,7 +90,6 @@ Tests use a stand-in opener and make no network requests. See [CONTRIBUTING.md](
 
 ## Roadmap
 
-- Expected status codes other than 2xx
 - JSON output
 
 ## License
