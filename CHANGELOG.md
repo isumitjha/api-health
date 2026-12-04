@@ -7,6 +7,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 ### Added
 
 - `--count` and `--interval` repeat each check and print min, median and max latency.
+- `--expect` sets the status codes that count as healthy, such as `--expect 200,204` or `--expect 401`.
 
 ## [0.1.0]
 

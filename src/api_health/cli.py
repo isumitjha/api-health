@@ -4,7 +4,7 @@ import argparse
 import math
 import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from dataclasses import dataclass
 from http.client import HTTPException
 from importlib.metadata import version
@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 VERSION = version("isumitjha-api-health")
+HEALTHY = range(200, 400)
 
 
 class NoRedirects(HTTPRedirectHandler):
@@ -30,9 +31,8 @@ class Result:
     elapsed_ms: int
     error: str | None = None
 
-    @property
-    def healthy(self) -> bool:
-        return self.status is not None and 200 <= self.status < 400
+    def healthy(self, expected: Container[int] = HEALTHY) -> bool:
+        return self.status is not None and self.status in expected
 
 
 def redact(url: str) -> str:
@@ -83,6 +83,13 @@ def positive_count(value: str) -> int:
     return int(value)
 
 
+def status_codes(value: str) -> frozenset[int]:
+    codes = value.split(",")
+    if not all(code.isdecimal() and 100 <= int(code) <= 599 for code in codes):
+        raise argparse.ArgumentTypeError("must be status codes from 100 to 599, such as 200,204")
+    return frozenset(map(int, codes))
+
+
 def check(url: str, timeout: float, opener: Callable = OPENER.open) -> Result:
     """Request `url` once. Only the status line is used; the body is never read."""
     request = Request(url, headers={"User-Agent": f"api-health/{VERSION}"})
@@ -114,9 +121,9 @@ def line(result: Result) -> str:
     return f"{status:<4}{result.elapsed_ms:>6} ms  {redact(result.url)}{error}"
 
 
-def summary(results: list[Result]) -> str:
+def summary(results: list[Result], expected: Container[int] = HEALTHY) -> str:
     """Healthy count, and latency over the attempts that got an answer."""
-    healthy = sum(result.healthy for result in results)
+    healthy = sum(result.healthy(expected) for result in results)
     head = f"{redact(results[0].url)}  {healthy}/{len(results)} healthy"
     times = [result.elapsed_ms for result in results if result.status is not None]
     if not times:
@@ -129,8 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="api-health",
         description="Check that HTTP(S) endpoints answer without an error status.",
-        epilog="Exit status: 0 if every endpoint answered 2xx or 3xx, 1 otherwise, "
-        "2 on usage errors.",
+        epilog="Exit status: 0 if every endpoint answered an expected status (any 2xx or 3xx "
+        "unless --expect is given), 1 otherwise, 2 on usage errors.",
     )
     parser.add_argument("urls", nargs="+", metavar="URL", type=validate_url)
     parser.add_argument(
@@ -154,6 +161,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar="SECONDS",
         help="pause between repeated checks (default: 1)",
     )
+    parser.add_argument(
+        "--expect",
+        type=status_codes,
+        default=HEALTHY,
+        metavar="CODES",
+        help="comma-separated status codes that count as healthy (default: any 2xx or 3xx)",
+    )
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     healthy = True
@@ -165,8 +179,8 @@ def main(argv: list[str] | None = None) -> int:
             results.append(check(url, args.timeout))
             print(line(results[-1]), flush=True)
         if args.count > 1:
-            print(summary(results), flush=True)
-        healthy = healthy and all(result.healthy for result in results)
+            print(summary(results, args.expect), flush=True)
+        healthy = healthy and all(result.healthy(args.expect) for result in results)
     return 0 if healthy else 1
 
 

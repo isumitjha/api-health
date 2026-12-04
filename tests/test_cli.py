@@ -14,6 +14,7 @@ from api_health.cli import (
     positive_count,
     positive_seconds,
     redact,
+    status_codes,
     summary,
     validate_url,
 )
@@ -47,7 +48,7 @@ def test_success_sends_a_user_agent_and_reads_no_body():
         return Response(204)
 
     result = check("https://example.org/health", 3, opener=opener)
-    assert result.status == 204 and result.healthy and result.elapsed_ms >= 0
+    assert result.status == 204 and result.healthy() and result.elapsed_ms >= 0
     assert seen == {"agent": f"api-health/{cli.VERSION}", "timeout": 3}
 
 
@@ -55,7 +56,7 @@ def test_redirects_are_reported_not_followed():
     assert NoRedirects().redirect_request(None, None, 301, "Moved", {}, "https://x") is None
     assert check.__defaults__ == (cli.OPENER.open,)  # the default opener never redirects
     moved = HTTPError("https://x", 301, "Moved Permanently", Message(), None)
-    assert check("http://example.org", 1, opener=raising(moved)).healthy
+    assert check("http://example.org", 1, opener=raising(moved)).healthy()
 
 
 @pytest.mark.parametrize(
@@ -76,7 +77,7 @@ def test_redirects_are_reported_not_followed():
 )
 def test_failures(exc, status, error):
     result = check("https://example.org", 1, opener=raising(exc))
-    assert (result.status, result.error, result.healthy) == (status, error, False)
+    assert (result.status, result.error, result.healthy()) == (status, error, False)
 
 
 @pytest.mark.parametrize(
@@ -158,4 +159,41 @@ def test_any_failed_attempt_fails_the_run(monkeypatch, capsys):
     assert pauses == [0.5, 0.5]
     assert capsys.readouterr().out.splitlines()[-1] == (
         "https://a.example  2/3 healthy  min 7 ms  median 7 ms  max 7 ms"
+    )
+
+
+def test_status_codes():
+    assert status_codes("200,204") == {200, 204}
+    assert status_codes("401") == {401}
+
+
+@pytest.mark.parametrize("value", ["", "200,", "2xx", "99", "600", "200;204", "-200", "\u00b2"])
+def test_status_codes_rejects(value):
+    with pytest.raises(argparse.ArgumentTypeError):
+        status_codes(value)
+
+
+@pytest.mark.parametrize(
+    ("args", "status", "code"),
+    [
+        ([], 302, 0),
+        (["--expect", "200"], 302, 1),  # a redirect is not good enough here
+        (["--expect", "401"], 401, 0),  # the endpoint must refuse anonymous requests
+        (["--expect", "401"], 200, 1),
+        (["--expect", "200,204"], 204, 0),
+        (["--expect", "200,204"], None, 1),
+    ],
+)
+def test_expect_decides_which_statuses_are_healthy(monkeypatch, args, status, code):
+    monkeypatch.setattr(cli, "check", lambda url, timeout: Result(url, status, 5))
+    assert cli.main(["https://a.example", *args]) == code
+
+
+def test_summary_counts_healthy_attempts_against_expect(monkeypatch, capsys):
+    statuses = iter([204, 200])
+    monkeypatch.setattr(cli, "check", lambda url, timeout: Result(url, next(statuses), 7))
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    assert cli.main(["https://a.example", "--count", "2", "--expect", "204"]) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "https://a.example  1/2 healthy  min 7 ms  median 7 ms  max 7 ms"
     )
