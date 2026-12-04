@@ -1,0 +1,129 @@
+import argparse
+from email.message import Message
+from http.client import BadStatusLine, InvalidURL
+from urllib.error import HTTPError, URLError
+
+import pytest
+
+from api_health import cli
+from api_health.cli import (
+    NoRedirects,
+    Result,
+    check,
+    line,
+    positive_seconds,
+    redact,
+    validate_url,
+)
+
+TOKEN = "s3cr3tToken"
+
+
+class Response:
+    def __init__(self, status):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def raising(exc):
+    def opener(*args, **kwargs):
+        raise exc
+
+    return opener
+
+
+def test_success_sends_a_user_agent_and_reads_no_body():
+    seen = {}
+
+    def opener(request, timeout):
+        seen["agent"], seen["timeout"] = request.get_header("User-agent"), timeout
+        return Response(204)
+
+    result = check("https://example.org/health", 3, opener=opener)
+    assert result.status == 204 and result.healthy and result.elapsed_ms >= 0
+    assert seen == {"agent": f"api-health/{cli.VERSION}", "timeout": 3}
+
+
+def test_redirects_are_reported_not_followed():
+    assert NoRedirects().redirect_request(None, None, 301, "Moved", {}, "https://x") is None
+    assert check.__defaults__ == (cli.OPENER.open,)  # the default opener never redirects
+    moved = HTTPError("https://x", 301, "Moved Permanently", Message(), None)
+    assert check("http://example.org", 1, opener=raising(moved)).healthy
+
+
+@pytest.mark.parametrize(
+    ("exc", "status", "error"),
+    [
+        (HTTPError("https://x", 503, "Service Unavailable", Message(), None), 503, None),
+        (TimeoutError(), None, "timed out"),
+        (URLError("nodename nor servname provided"), None, "nodename nor servname provided"),
+        (ConnectionResetError("connection reset"), None, "connection reset"),
+        (
+            InvalidURL(f"URL can't contain control characters. '/h?token={TOKEN} x'"),
+            None,
+            "InvalidURL",
+        ),
+        (BadStatusLine("\x1b[31mevil"), None, "BadStatusLine"),
+        (ConnectionResetError("reset \x1b[2J by peer"), None, "reset ?[2J by peer"),
+    ],
+)
+def test_failures(exc, status, error):
+    result = check("https://example.org", 1, opener=raising(exc))
+    assert (result.status, result.error, result.healthy) == (status, error, False)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["file:///etc/passwd", "ftp://example.org", "example.org", "https://", "https://user:pw@x.org"],
+)
+def test_url_validation_rejects(url):
+    with pytest.raises(argparse.ArgumentTypeError):
+        validate_url(url)
+
+
+def test_url_validation_accepts_http_and_https():
+    for url in ("http://localhost:8000/health", "https://example.org/a?b=c"):
+        assert validate_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://[bad/?token={TOKEN}",
+        f"htps://user:{TOKEN}@example.org/",
+        f"gopher://example.org/?token={TOKEN}",
+    ],
+)
+def test_invalid_urls_are_never_echoed_with_secrets(url):
+    with pytest.raises(argparse.ArgumentTypeError) as exc:
+        validate_url(url)
+    assert TOKEN not in str(exc.value)
+
+
+def test_redact():
+    assert redact(f"https://api.example.org/v1/status?token={TOKEN}#frag") == (
+        "https://api.example.org/v1/status?…"
+    )
+    assert redact(f"http://user:{TOKEN}@[::1]:8080/x") == "http://[::1]:8080/x"
+    assert redact("https://[bad") == "<invalid URL>"
+    assert TOKEN not in line(Result(f"https://x.org/?token={TOKEN}", 200, 12))
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
+def test_timeout_must_be_positive(value):
+    with pytest.raises(argparse.ArgumentTypeError):
+        positive_seconds(value)
+
+
+def test_main_checks_every_url_and_fails_if_any_is_unhealthy(monkeypatch, capsys):
+    statuses = {"https://a.example": 200, "https://b.example": 500, "https://c.example": 302}
+    monkeypatch.setattr(cli, "check", lambda url, timeout: Result(url, statuses[url], 5))
+    assert cli.main(["https://a.example", "https://c.example"]) == 0
+    assert cli.main(["https://b.example", "https://a.example"]) == 1
+    output = capsys.readouterr().out.splitlines()
+    assert output[-2:] == ["500      5 ms  https://b.example", "200      5 ms  https://a.example"]
