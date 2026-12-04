@@ -1,4 +1,5 @@
 import argparse
+import json
 from email.message import Message
 from http.client import BadStatusLine, InvalidURL
 from urllib.error import HTTPError, URLError
@@ -197,3 +198,43 @@ def test_summary_counts_healthy_attempts_against_expect(monkeypatch, capsys):
     assert capsys.readouterr().out.splitlines()[-1] == (
         "https://a.example  1/2 healthy  min 7 ms  median 7 ms  max 7 ms"
     )
+
+
+def test_json_lists_every_attempt_without_secrets(monkeypatch, capsys):
+    answers = iter([(200, None), (503, None), (None, "timed out"), (204, None)])
+
+    def fake_check(url, timeout):
+        status, error = next(answers)
+        return Result(url, status, 9, error)
+
+    monkeypatch.setattr(cli, "check", fake_check)
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
+    secret = f"https://a.example/health?token={TOKEN}"
+    assert cli.main(["--json", "--count", "2", secret, "https://b.example"]) == 1
+    output = capsys.readouterr().out
+    assert TOKEN not in output
+    redacted = "https://a.example/health?…"
+    assert json.loads(output) == [
+        {"url": redacted, "status": 200, "elapsed_ms": 9, "error": None, "healthy": True},
+        {"url": redacted, "status": 503, "elapsed_ms": 9, "error": None, "healthy": False},
+        {
+            "url": "https://b.example",
+            "status": None,
+            "elapsed_ms": 9,
+            "error": "timed out",
+            "healthy": False,
+        },
+        {
+            "url": "https://b.example",
+            "status": 204,
+            "elapsed_ms": 9,
+            "error": None,
+            "healthy": True,
+        },
+    ]
+
+
+def test_json_healthy_follows_expect(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "check", lambda url, timeout: Result(url, 401, 5))
+    assert cli.main(["--json", "--expect", "401", "https://a.example"]) == 0
+    assert [item["healthy"] for item in json.loads(capsys.readouterr().out)] == [True]

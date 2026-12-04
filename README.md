@@ -64,6 +64,33 @@ https://api.example.com/health  5/5 healthy  min 63 ms  median 66 ms  max 412 ms
 
 Every attempt must succeed for the exit code to be 0. Latency figures cover the attempts that got an answer; connection errors and timeouts only count against the healthy total.
 
+### JSON output
+
+`--json` prints one JSON array once every check has finished, with an object per attempt. Exit codes are the same as for the text output.
+
+```console
+$ api-health --json https://api.example.com/health
+[
+  {
+    "url": "https://api.example.com/health",
+    "status": 200,
+    "elapsed_ms": 63,
+    "error": null,
+    "healthy": true
+  }
+]
+```
+
+- `url`: the URL without query string or fragment, as in the text output.
+- `status`: the HTTP status, or `null` when there was no answer.
+- `elapsed_ms`: milliseconds until the answer or the error.
+- `error`: why there was no answer, otherwise `null`.
+- `healthy`: whether the status counts as healthy, following `--expect`.
+
+```sh
+api-health --json --count 10 https://api.example.com/health | jq '[.[].elapsed_ms] | max'
+```
+
 ### In CI
 
 ```yaml
@@ -74,7 +101,7 @@ Every attempt must succeed for the exit code to be 0. Latency figures cover the 
 ## Safe by default
 
 - **Only what you name is contacted.** There is no crawling, and redirects are not followed, so a check never ends up on another host. The standard `HTTP_PROXY`/`HTTPS_PROXY` variables are honoured.
-- **No secrets from the URL in the output.** Query strings and fragments are shown as `?…`. URLs with `user:password@` are refused and never echoed. Error messages that could quote the request are reduced to the error's name, and control characters from the server are stripped. A secret in the URL *path* (some webhook URLs work that way) is shown, so keep those out of shared logs.
+- **No secrets from the URL in the output.** Query strings and fragments are shown as `?…`. URLs with `user:password@` are refused and never echoed. Error messages that could quote the request are reduced to the error's name, and control characters from the server are stripped. This applies to `--json` output too. A secret in the URL *path* (some webhook URLs work that way) is shown, so keep those out of shared logs.
 - **Bodies are never read.** Only the status line is used, so large or sensitive responses are not downloaded.
 - **Plain `http` and `https` only.** `file://`, `ftp://` and other schemes are rejected.
 
@@ -87,10 +114,6 @@ uv run pytest
 ```
 
 Tests use a stand-in opener and make no network requests. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- JSON output
 
 ## License
 
