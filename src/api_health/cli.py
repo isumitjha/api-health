@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import statistics
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -76,6 +77,12 @@ def positive_seconds(value: str) -> float:
     return seconds
 
 
+def positive_count(value: str) -> int:
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError("must be a whole number of at least 1")
+    return int(value)
+
+
 def check(url: str, timeout: float, opener: Callable = OPENER.open) -> Result:
     """Request `url` once. Only the status line is used; the body is never read."""
     request = Request(url, headers={"User-Agent": f"api-health/{VERSION}"})
@@ -107,6 +114,17 @@ def line(result: Result) -> str:
     return f"{status:<4}{result.elapsed_ms:>6} ms  {redact(result.url)}{error}"
 
 
+def summary(results: list[Result]) -> str:
+    """Healthy count, and latency over the attempts that got an answer."""
+    healthy = sum(result.healthy for result in results)
+    head = f"{redact(results[0].url)}  {healthy}/{len(results)} healthy"
+    times = [result.elapsed_ms for result in results if result.status is not None]
+    if not times:
+        return f"{head}  no responses"
+    median = round(statistics.median(times))
+    return f"{head}  min {min(times)} ms  median {median} ms  max {max(times)} ms"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="api-health",
@@ -122,13 +140,33 @@ def main(argv: list[str] | None = None) -> int:
         metavar="SECONDS",
         help="how long to wait for each endpoint (default: 10)",
     )
+    parser.add_argument(
+        "--count",
+        type=positive_count,
+        default=1,
+        metavar="N",
+        help="check each endpoint N times and print a summary (default: 1)",
+    )
+    parser.add_argument(
+        "--interval",
+        type=positive_seconds,
+        default=1.0,
+        metavar="SECONDS",
+        help="pause between repeated checks (default: 1)",
+    )
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
     healthy = True
     for url in args.urls:
-        result = check(url, args.timeout)
-        print(line(result), flush=True)
-        healthy = healthy and result.healthy
+        results = []
+        for attempt in range(args.count):
+            if attempt:
+                time.sleep(args.interval)
+            results.append(check(url, args.timeout))
+            print(line(results[-1]), flush=True)
+        if args.count > 1:
+            print(summary(results), flush=True)
+        healthy = healthy and all(result.healthy for result in results)
     return 0 if healthy else 1
 
 

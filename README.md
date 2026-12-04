@@ -29,12 +29,30 @@ Each endpoint is requested once with `GET`. Redirects are reported, not followed
 | Option | Default | Meaning |
 | ------ | ------- | ------- |
 | `--timeout SECONDS` | 10 | How long to wait for each endpoint |
+| `--count N` | 1 | Check each endpoint N times, then print a summary |
+| `--interval SECONDS` | 1 | Pause between repeated checks |
 
 | Exit code | Meaning |
 | --------- | ------- |
 | 0 | Every endpoint answered 2xx or 3xx |
 | 1 | At least one endpoint failed or answered 4xx/5xx |
 | 2 | Invalid arguments |
+
+### Repeated checks
+
+One request tells you little about latency. `--count` repeats each check and adds a summary line, which is handy to confirm a flaky endpoint or to compare two regions:
+
+```console
+$ api-health https://api.example.com/health --count 5
+200     81 ms  https://api.example.com/health
+200     64 ms  https://api.example.com/health
+200    412 ms  https://api.example.com/health
+200     66 ms  https://api.example.com/health
+200     63 ms  https://api.example.com/health
+https://api.example.com/health  5/5 healthy  min 63 ms  median 66 ms  max 412 ms
+```
+
+Every attempt must succeed for the exit code to be 0. Latency figures cover the attempts that got an answer; connection errors and timeouts only count against the healthy total.
 
 ### In CI
 
@@ -62,7 +80,6 @@ Tests use a stand-in opener and make no network requests. See [CONTRIBUTING.md](
 
 ## Roadmap
 
-- Repeat checks with latency statistics
 - Expected status codes other than 2xx
 - JSON output
 
