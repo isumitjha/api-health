@@ -11,8 +11,10 @@ from api_health.cli import (
     Result,
     check,
     line,
+    positive_count,
     positive_seconds,
     redact,
+    summary,
     validate_url,
 )
 
@@ -127,3 +129,33 @@ def test_main_checks_every_url_and_fails_if_any_is_unhealthy(monkeypatch, capsys
     assert cli.main(["https://b.example", "https://a.example"]) == 1
     output = capsys.readouterr().out.splitlines()
     assert output[-2:] == ["500      5 ms  https://b.example", "200      5 ms  https://a.example"]
+
+
+def test_summary_measures_latency_over_answers_only():
+    attempts = [(200, 30), (None, 1), (500, 10), (200, 20)]
+    results = [Result("https://a.example/?k=v", status, ms) for status, ms in attempts]
+    assert (
+        summary(results) == "https://a.example/?…  2/4 healthy  min 10 ms  median 20 ms  max 30 ms"
+    )
+    assert (
+        summary([Result("https://a.example", None, 5)])
+        == "https://a.example  0/1 healthy  no responses"
+    )
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "1.5", "many", "", "\u00b2"])
+def test_count_must_be_a_positive_integer(value):
+    with pytest.raises(argparse.ArgumentTypeError):
+        positive_count(value)
+
+
+def test_any_failed_attempt_fails_the_run(monkeypatch, capsys):
+    statuses = iter([200, 502, 200])  # the failure is in the middle, not last
+    pauses = []
+    monkeypatch.setattr(cli, "check", lambda url, timeout: Result(url, next(statuses), 7))
+    monkeypatch.setattr(cli.time, "sleep", pauses.append)
+    assert cli.main(["https://a.example", "--count", "3", "--interval", "0.5"]) == 1
+    assert pauses == [0.5, 0.5]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "https://a.example  2/3 healthy  min 7 ms  median 7 ms  max 7 ms"
+    )
