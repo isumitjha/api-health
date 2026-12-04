@@ -1,6 +1,7 @@
 """Check that HTTP(S) endpoints are up, and how long they take to answer."""
 
 import argparse
+import json
 import math
 import statistics
 import time
@@ -121,6 +122,17 @@ def line(result: Result) -> str:
     return f"{status:<4}{result.elapsed_ms:>6} ms  {redact(result.url)}{error}"
 
 
+def record(result: Result, expected: Container[int]) -> dict:
+    """One attempt for JSON output, with the URL redacted as in the text output."""
+    return {
+        "url": redact(result.url),
+        "status": result.status,
+        "elapsed_ms": result.elapsed_ms,
+        "error": result.error,
+        "healthy": result.healthy(expected),
+    }
+
+
 def summary(results: list[Result], expected: Container[int] = HEALTHY) -> str:
     """Healthy count, and latency over the attempts that got an answer."""
     healthy = sum(result.healthy(expected) for result in results)
@@ -168,19 +180,24 @@ def main(argv: list[str] | None = None) -> int:
         metavar="CODES",
         help="comma-separated status codes that count as healthy (default: any 2xx or 3xx)",
     )
+    parser.add_argument("--json", action="store_true", help="print every attempt as JSON")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
-    healthy = True
+    healthy, records = True, []
     for url in args.urls:
         results = []
         for attempt in range(args.count):
             if attempt:
                 time.sleep(args.interval)
             results.append(check(url, args.timeout))
-            print(line(results[-1]), flush=True)
-        if args.count > 1:
+            if not args.json:
+                print(line(results[-1]), flush=True)
+        if args.count > 1 and not args.json:
             print(summary(results, args.expect), flush=True)
+        records += [record(result, args.expect) for result in results]
         healthy = healthy and all(result.healthy(args.expect) for result in results)
+    if args.json:
+        print(json.dumps(records, indent=2))
     return 0 if healthy else 1
 
 
